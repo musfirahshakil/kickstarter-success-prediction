@@ -1,43 +1,42 @@
-import gradio as gr
-import joblib
-import numpy as np
-import pandas as pd
 import os
 import urllib.request
 
-FILES = {
-    "model.pkl": "https://github.com/musfirahshakil/kickstarter-success-prediction/releases/download/v1.0/model.pkl",
-    "Kickstarter_Merged_cleaned.csv": "https://github.com/musfirahshakil/kickstarter-success-prediction/releases/download/v1.0/Kickstarter_Merged_cleaned.csv",
-}
+import joblib
+import numpy as np
+import pandas as pd
+import streamlit as st
 
-opener = urllib.request.build_opener()
-opener.addheaders = [("User-Agent", "Mozilla/5.0")]
-urllib.request.install_opener(opener)
+st.set_page_config(page_title="Kickstarter Campaign Advisor", layout="centered")
 
-for filename, url in FILES.items():
-    if not os.path.exists(filename):
-        print(f"Downloading {filename}...")
-        urllib.request.urlretrieve(url, filename)
+RELEASE = "https://github.com/musfirahshakil/kickstarter-success-prediction/releases/download/v1.0/"
 
 
-a = joblib.load("model.pkl")
+@st.cache_resource(show_spinner="Loading model, please wait...")
+def load_everything():
+    for filename in ["model.pkl", "Kickstarter_Merged_cleaned.csv"]:
+        if not os.path.exists(filename):
+            urllib.request.urlretrieve(RELEASE + filename, filename + ".part")
+            os.replace(filename + ".part", filename)
+    a = joblib.load("model.pkl")
+    past = pd.read_csv("Kickstarter_Merged_cleaned.csv")
+    past["goal_usd"] = past["goal"] * past["static_usd_rate"]
+    try:
+        import shap
+        explainer = shap.TreeExplainer(a["model"])
+    except Exception as err:          # app still works if SHAP is missing
+        print("SHAP not available:", err)
+        explainer = None
+    return a, past, explainer
 
-past = pd.read_csv("Kickstarter_Merged_cleaned.csv")
-past["goal_usd"] = past["goal"] * past["static_usd_rate"]
 
-try:
-    import shap
-    explainer = shap.TreeExplainer(a["model"])
-except Exception as err:          # app still works if SHAP is missing
-    print("SHAP not available:", err)
-    explainer = None
+a, past, explainer = load_everything()
 
 
 def features(name, blurb, category, country, goal, date, duration, prep, prelaunch, video):
     launch = pd.to_datetime(date, errors="coerce")
     if (not name.strip() or not category or not goal or goal <= 0
             or prep is None or prep < 0 or pd.isna(launch)):
-        raise gr.Error("Please fill in the title, category, goal, launch date and preparation days.")
+        raise ValueError("Please fill in the title, category, goal, launch date and preparation days.")
     parent, sub = a["categories"][category]
     X = pd.DataFrame([{
         "goal_usd": goal, "duration_days": duration, "prep_days": prep,
@@ -132,66 +131,58 @@ def tips(blurb, goal, prelaunch, video):
     return "\n".join(out) or "- The basics are covered. Proofread your title and description."
 
 
-css = """
-.gradio-container {max-width: 960px !important; margin: auto !important;}
-#header {border-bottom: 2px solid #047857; padding: 8px 0 14px;}
-#header h1 {margin: 0; font-size: 28px;}
-.card {background: #fff !important; border: 1px solid #e5e7eb !important;
-       border-radius: 10px !important; padding: 18px 20px !important;}
+st.markdown("""<style>
+.block-container {max-width: 960px;}
+#header {border-bottom: 2px solid #047857; padding: 8px 0 14px; margin-bottom: 16px;}
+#header h1 {margin: 0; font-size: 28px; padding: 0;}
 .result {border: 1px solid #e5e7eb; border-radius: 8px; padding: 20px; background: #fff;}
-.btn {background: #047857 !important; color: #fff !important; border: none !important;
-      border-radius: 6px !important; max-width: 260px; margin: 8px auto !important;}
-.btn:hover {background: #065f46 !important;}
-footer {display: none !important;}
-"""
+.stButton {text-align: center;}
+.stButton button {background: #047857; color: #fff; border: none; border-radius: 6px; width: 260px;}
+.stButton button:hover, .stButton button:focus:not(:active) {background: #065f46; color: #fff;}
+footer {display: none;}
+</style>""", unsafe_allow_html=True)
 
-with gr.Blocks(title="Kickstarter Campaign Advisor") as demo:
-    gr.HTML('<div id="header"><h1>Kickstarter Campaign Advisor</h1>'
-            '<p>Check a campaign before launch and see what drives the score.</p></div>')
-    with gr.Column(elem_classes="card"):
-        name = gr.Textbox(label="Project title")
-        blurb = gr.Textbox(label="Short description", lines=2)
-        with gr.Row():
-            category = gr.Dropdown(sorted(a["categories"]), value=None, label="Category")
-            country = gr.Dropdown(a["countries"], value="US", label="Country")
-        with gr.Row():
-            goal = gr.Number(label="Funding goal (USD)", value=5000)
-            date = gr.Textbox(label="Launch date (YYYY-MM-DD)", value="2026-01-15")
-            prep = gr.Number(label="Preparation days", value=14)
-        duration = gr.Slider(1, 60, value=30, step=1, label="Campaign duration (days)")
-        with gr.Row():
-            prelaunch = gr.Checkbox(label="Has a pre-launch page")
-            video = gr.Checkbox(label="Has a video")
-    button = gr.Button("Analyse campaign", elem_classes="btn")
+st.markdown('<div id="header"><h1>Kickstarter Campaign Advisor</h1>'
+            'Check a campaign before launch and see what drives the score.</div>', unsafe_allow_html=True)
 
-    with gr.Tab("Prediction"):
-        result = gr.HTML()
-        why = gr.Markdown()
-    with gr.Tab("What if"):
-        gr.Markdown("These are model estimates, not proof that a change will cause success.")
-        table = gr.Dataframe(interactive=False)
-    with gr.Tab("Similar projects"):
-        matches = gr.Dataframe(interactive=False)
-    with gr.Tab("Campaign tips"):
-        tip_button = gr.Button("Get tips", elem_classes="btn")
-        tip_text = gr.Markdown()
+with st.container(border=True):
+    name = st.text_input("Project title")
+    blurb = st.text_area("Short description", height=80)
+    c1, c2 = st.columns(2)
+    category = c1.selectbox("Category", sorted(a["categories"]), index=None)
+    countries = list(a["countries"])
+    country = c2.selectbox("Country", countries, index=countries.index("US") if "US" in countries else 0)
+    c1, c2, c3 = st.columns(3)
+    goal = c1.number_input("Funding goal (USD)", min_value=0.0, value=5000.0, step=500.0)
+    date = c2.text_input("Launch date (YYYY-MM-DD)", value="2026-01-15")
+    prep = c3.number_input("Preparation days", min_value=0, value=14)
+    duration = st.slider("Campaign duration (days)", 1, 60, 30)
+    c1, c2 = st.columns(2)
+    prelaunch = c1.checkbox("Has a pre-launch page")
+    video = c2.checkbox("Has a video")
 
-    inputs = [name, blurb, category, country, goal, date, duration, prep, prelaunch, video]
-    button.click(analyse, inputs, [result, why, table, matches])
-    tip_button.click(tips, [blurb, goal, prelaunch, video], tip_text)
+values = (name, blurb, category, country, goal, date, duration, prep, prelaunch, video)
 
-light = """<script>
-const u = new URL(window.location.href);
-if (u.searchParams.get("__theme") !== "light") {
-  u.searchParams.set("__theme", "light");
-  window.location.replace(u);
-}
-</script>"""
+if st.button("Analyse campaign"):
+    st.session_state.pop("output", None)
+    try:
+        st.session_state["output"] = analyse(*values)
+    except ValueError as err:
+        st.error(str(err))
 
-demo.launch(
-    theme=gr.themes.Base(primary_hue="emerald", neutral_hue="gray"),
-    css=css,
-    head=light,
-    server_name="0.0.0.0",
-    server_port=int(os.environ.get("PORT", 7860)),
-)
+output = st.session_state.get("output")
+tab1, tab2, tab3, tab4 = st.tabs(["Prediction", "What if", "Similar projects", "Campaign tips"])
+with tab1:
+    if output:
+        st.markdown(output[0], unsafe_allow_html=True)
+        st.markdown(output[1])
+with tab2:
+    st.write("These are model estimates, not proof that a change will cause success.")
+    if output:
+        st.dataframe(output[2], hide_index=True)
+with tab3:
+    if output:
+        st.dataframe(output[3], hide_index=True)
+with tab4:
+    if st.button("Get tips"):
+        st.markdown(tips(blurb, goal, prelaunch, video))

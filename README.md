@@ -4,7 +4,7 @@ Predicts whether a Kickstarter project will succeed, using only information avai
 
 ## Demo
 
-VIDEO_HERE
+[VIDEO_HERE](https://github.com/user-attachments/assets/5de67415-1ec8-43bd-af1d-45e8bf7317cd)
 
 ## Features
 - Success score for a planned campaign

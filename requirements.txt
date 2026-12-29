@@ -2,5 +2,5 @@ scikit-learn==1.7.2
 pandas==2.3.3
 numpy
 joblib
-gradio>=6,<7
+streamlit
 shap

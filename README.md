@@ -3,8 +3,9 @@
 Predicts whether a Kickstarter project will succeed, using only information available at launch, and helps creators see what drives the score.
 
 ## Demo
+**[Try the live app](https://kickstarter-success-prediction-ufs6tps7qhlymm9pphzs3r.streamlit.app/)**
 
-[VIDEO_HERE](https://github.com/user-attachments/assets/5de67415-1ec8-43bd-af1d-45e8bf7317cd)
+https://github.com/user-attachments/assets/5de67415-1ec8-43bd-af1d-45e8bf7317cd
 
 ## Features
 - Success score for a planned campaign
@@ -56,11 +57,12 @@ Class weights handle the imbalance. The tuned Random Forest was selected.
 **Accuracy: 0.803, Macro F1: 0.778**
 
 ## Run locally
-Download `model.pkl` and `Kickstarter_Merged_cleaned.csv` from [Releases](../../releases) into the same folder as `app.py`.
-
 ```
 pip install -r requirements.txt
-python app.py
+streamlit run app.py
+```
+
+On the first run, the app downloads the model and data from [Releases](../../releases) automatically.
 ```
 
 ## Limitations

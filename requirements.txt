@@ -3,6 +3,4 @@ pandas==2.3.3
 numpy
 joblib
 gradio>=6,<7
-matplotlib
-seaborn
-imbalanced-learn
+shap

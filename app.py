@@ -5,17 +5,25 @@ import pandas as pd
 
 a = joblib.load("model.pkl")
 
+past = pd.read_csv("Kickstarter_Merged_cleaned.csv")
+past["goal_usd"] = past["goal"] * past["static_usd_rate"]
 
-def predict(name, blurb, category, country, location, goal, launch_date,
-            duration, prep_days, prelaunch, video):
-    launch = pd.to_datetime(launch_date, errors="coerce")
+try:
+    import shap
+    explainer = shap.TreeExplainer(a["model"])
+except Exception as err:          # app still works if SHAP is missing
+    print("SHAP not available:", err)
+    explainer = None
+
+
+def features(name, blurb, category, country, goal, date, duration, prep, prelaunch, video):
+    launch = pd.to_datetime(date, errors="coerce")
     if (not name.strip() or not category or not goal or goal <= 0
-            or prep_days is None or prep_days < 0 or pd.isna(launch)):
+            or prep is None or prep < 0 or pd.isna(launch)):
         raise gr.Error("Please fill in the title, category, goal, launch date and preparation days.")
     parent, sub = a["categories"][category]
-
     X = pd.DataFrame([{
-        "goal_usd": goal, "duration_days": duration, "prep_days": prep_days,
+        "goal_usd": goal, "duration_days": duration, "prep_days": prep,
         "goal_per_day": goal / duration, "launch_year": launch.year,
         "launch_month": launch.month, "launch_weekday": launch.dayofweek,
         "name_words": len(name.split()),
@@ -29,92 +37,106 @@ def predict(name, blurb, category, country, location, goal, launch_date,
     X["prelaunch_activated"] = int(prelaunch)
     X["has_video"] = int(video)
     X = X.reindex(columns=a["columns"], fill_value=0)
-    for col in [f"country_{country}", f"parent_category_{parent}", f"location_type_{location}"]:
+    for col in [f"country_{country}", f"parent_category_{parent}"]:
         if col in X:
             X[col] = 1
+    return X[a["selected"]]
 
-    p = a["model"].predict_proba(X[a["selected"]])[0][1]
-    verdict = "Likely to succeed" if p >= 0.5 else "Likely to fall short"
+
+def score(*v):
+    return a["model"].predict_proba(features(*v))[0][1]
+
+
+LABELS = {"goal_usd": "Funding goal", "goal_per_day": "Goal per day", "duration_days": "Duration",
+          "prep_days": "Preparation days", "launch_year": "Launch year", "name_words": "Title length",
+          "category_freq": "Sub-category", "prelaunch_activated": "Pre-launch page", "has_video": "Video"}
+
+
+def explain(X):
+    if explainer is None:
+        return "Explanation is unavailable because SHAP is not installed."
+    values = explainer.shap_values(X)
+    values = values[1][0] if isinstance(values, list) else values[0, :, 1]
+    effect = {}
+    for col, v in zip(X.columns, values):
+        label = LABELS.get(col, "Country" if col.startswith("country_") else "Main category")
+        effect[label] = effect.get(label, 0) + v
+    ordered = sorted(effect.items(), key=lambda t: t[1])
+    up = [f"- {k} (+{v * 100:.1f} points)" for k, v in ordered[::-1][:3] if v > 0]
+    down = [f"- {k} ({v * 100:.1f} points)" for k, v in ordered[:3] if v < 0]
+    return "\n".join(["### Pushing the score up", *up, "", "### Pulling the score down", *down])
+
+
+def what_if(v):
+    name, blurb, category, country, goal, date, duration, prep, prelaunch, video = v
+    base = score(*v)
+    changes = {"Half the goal": {4: goal / 2}, "Double the goal": {4: goal * 2},
+               "15 days": {6: 15}, "30 days": {6: 30}, "45 days": {6: 45}, "60 days": {6: 60},
+               "Video: " + ("remove" if video else "add"): {9: not video},
+               "Pre-launch page: " + ("remove" if prelaunch else "add"): {8: not prelaunch}}
+    rows = []
+    for label, change in changes.items():
+        new = list(v)
+        for i, value in change.items():
+            new[i] = value
+        p = score(*new)
+        rows.append([label, f"{p:.0%}", f"{(p - base) * 100:+.1f}"])
+    return pd.DataFrame(rows, columns=["Change", "Score", "Difference (points)"])
+
+
+def similar(category, goal):
+    parent, sub = a["categories"][category]
+    same = past[(past["parent_category"] == parent) & (past["category_name"] == sub)]
+    near = same.iloc[(np.log(same["goal_usd"]) - np.log(goal)).abs().argsort()[:5]]
+    return pd.DataFrame({"Project": near["name"], "Goal (USD)": near["goal_usd"].round(),
+                         "Result": near["state"]})
+
+
+def analyse(*v):
+    X = features(*v)
+    p = a["model"].predict_proba(X)[0][1]
     color = "#047857" if p >= 0.5 else "#b45309"
-    return f"""
-    <div class="result">
-      <div style="color:{color};font-size:20px;font-weight:600">{verdict}</div>
-      <div style="font-size:40px;font-weight:700;color:#111827">{p:.0%}</div>
-      <div style="color:#6b7280">model score for success</div>
-      <div class="track"><div style="width:{p*100:.0f}%;background:{color};height:100%"></div></div>
-    </div>"""
+    verdict = "Likely to succeed" if p >= 0.5 else "Likely to fall short"
+    card = (f'<div class="result"><div style="color:{color};font-size:20px;font-weight:600">{verdict}</div>'
+            f'<div style="font-size:40px;font-weight:700">{p:.0%}</div>model score for success</div>')
+    return card, explain(X), what_if(v), similar(v[2], v[4])
+
+
+def tips(blurb, goal, prelaunch, video):
+    out = []
+    if len(blurb.split()) < 10:
+        out.append("- Your description is short. Say what you are making and who it is for.")
+    if not video:
+        out.append("- Consider adding a short video that shows the project.")
+    if not prelaunch:
+        out.append("- Consider a pre-launch page to collect interest early.")
+    if goal and goal > 10000:
+        out.append("- Your goal is high. Check whether a smaller first target would work.")
+    return "\n".join(out) or "- The basics are covered. Proofread your title and description."
 
 
 css = """
 .gradio-container {max-width: 960px !important; margin: auto !important;}
 #header {border-bottom: 2px solid #047857; padding: 8px 0 14px;}
-#header h1 {margin: 0; font-size: 28px; color: #111827;}
-#header p {margin: 4px 0 0; color: #6b7280;}
+#header h1 {margin: 0; font-size: 28px;}
+.card {background: #fff !important; border: 1px solid #e5e7eb !important;
+       border-radius: 10px !important; padding: 18px 20px !important;}
 .result {border: 1px solid #e5e7eb; border-radius: 8px; padding: 20px; background: #fff;}
-.track {height: 8px; background: #e5e7eb; border-radius: 4px; margin-top: 12px; overflow: hidden;}
+.btn {background: #047857 !important; color: #fff !important; border: none !important;
+      border-radius: 6px !important; max-width: 260px; margin: 8px auto !important;}
+.btn:hover {background: #065f46 !important;}
 footer {display: none !important;}
-
-.card {
-    background: #ffffff !important;
-    border: 1px solid #e5e7eb !important;
-    border-radius: 10px !important;
-    padding: 18px 20px !important;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.06);
-}
-.card h3 {margin: 0 0 4px; color: #047857;}
-.card .block {border: none !important; box-shadow: none !important; background: transparent !important;}
-.card textarea,
-.card input:not([type="checkbox"]):not([type="range"]):not([role="listbox"]),
-.card .wrap:has(input[role="listbox"]) {
-    border: 1px solid #d1d5db !important;
-    border-radius: 6px !important;
-    background: #ffffff !important;
-}
-.card textarea:focus,
-.card input:focus {border-color: #047857 !important;}
-
-#predict-btn {
-    background: #047857 !important;
-    color: #ffffff !important;
-    border: none !important;
-    border-radius: 6px !important;
-    font-size: 16px !important;
-    font-weight: 600 !important;
-    padding: 12px 32px !important;
-    max-width: 260px;
-    margin: 8px auto !important;
-    transition: background 0.2s;
-}
-#predict-btn:hover {
-    background: #065f46 !important;
-}
 """
 
-# keeps the page light even if the computer is in dark mode
-light = """<script>
-const u = new URL(window.location.href);
-if (u.searchParams.get("__theme") !== "light") {
-  u.searchParams.set("__theme", "light");
-  window.location.replace(u);
-}
-</script>"""
-
-with gr.Blocks(title="Kickstarter Success Predictor") as demo:
-    gr.HTML('<div id="header"><h1>Kickstarter Success Predictor</h1>'
-            '<p>Estimate a campaign using only information available at launch.</p></div>')
-
+with gr.Blocks(title="Kickstarter Campaign Advisor") as demo:
+    gr.HTML('<div id="header"><h1>Kickstarter Campaign Advisor</h1>'
+            '<p>Check a campaign before launch and see what drives the score.</p></div>')
     with gr.Column(elem_classes="card"):
-        gr.Markdown("### Project details")
-        name = gr.Textbox(label="Project title", placeholder="e.g. A handmade board game")
-        blurb = gr.Textbox(label="Short description", lines=2,
-                           placeholder="Describe your project in one or two sentences")
+        name = gr.Textbox(label="Project title")
+        blurb = gr.Textbox(label="Short description", lines=2)
         with gr.Row():
             category = gr.Dropdown(sorted(a["categories"]), value=None, label="Category")
             country = gr.Dropdown(a["countries"], value="US", label="Country")
-            location = gr.Dropdown(a["locations"], value="Town", label="Location type")
-
-    with gr.Column(elem_classes="card"):
-        gr.Markdown("### Campaign plan")
         with gr.Row():
             goal = gr.Number(label="Funding goal (USD)", value=5000)
             date = gr.Textbox(label="Launch date (YYYY-MM-DD)", value="2026-01-15")
@@ -123,14 +145,30 @@ with gr.Blocks(title="Kickstarter Success Predictor") as demo:
         with gr.Row():
             prelaunch = gr.Checkbox(label="Has a pre-launch page")
             video = gr.Checkbox(label="Has a video")
+    button = gr.Button("Analyse campaign", elem_classes="btn")
 
-    button = gr.Button("Predict success", variant="primary", elem_id="predict-btn")
-    result = gr.HTML()
-    gr.Markdown("Student project. The score is an estimate, not a guarantee or financial advice.")
+    with gr.Tab("Prediction"):
+        result = gr.HTML()
+        why = gr.Markdown()
+    with gr.Tab("What if"):
+        gr.Markdown("These are model estimates, not proof that a change will cause success.")
+        table = gr.Dataframe(interactive=False)
+    with gr.Tab("Similar projects"):
+        matches = gr.Dataframe(interactive=False)
+    with gr.Tab("Campaign tips"):
+        tip_button = gr.Button("Get tips", elem_classes="btn")
+        tip_text = gr.Markdown()
 
-    button.click(predict, [name, blurb, category, country, location, goal, date,
-                           duration, prep, prelaunch, video], result)
+    inputs = [name, blurb, category, country, goal, date, duration, prep, prelaunch, video]
+    button.click(analyse, inputs, [result, why, table, matches])
+    tip_button.click(tips, [blurb, goal, prelaunch, video], tip_text)
 
-theme = gr.themes.Base(primary_hue="emerald", neutral_hue="gray",
-                       font=[gr.themes.GoogleFont("Source Sans 3"), "sans-serif"])
-demo.launch(theme=theme, css=css, head=light)
+light = """<script>
+const u = new URL(window.location.href);
+if (u.searchParams.get("__theme") !== "light") {
+  u.searchParams.set("__theme", "light");
+  window.location.replace(u);
+}
+</script>"""
+
+demo.launch(theme=gr.themes.Base(primary_hue="emerald", neutral_hue="gray"), css=css, head=light)

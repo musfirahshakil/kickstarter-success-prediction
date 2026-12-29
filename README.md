@@ -61,12 +61,13 @@ Class weights handle the imbalance. The tuned Random Forest was selected.
 pip install -r requirements.txt
 streamlit run app.py
 ```
-
-On the first run, the app downloads the model and data from [Releases](../../releases) automatically.
+```
+On the first run, the app downloads the model and data from [Releases](../../releases) automatically
 ```
 
 
 ## Limitations
+
 - What-if results are model estimates, not proof of cause and effect
 - Feature selection was done before cross-validation, so CV scores may be slightly optimistic
 - Older years have unusually high success rates, so launch year may mislead the model

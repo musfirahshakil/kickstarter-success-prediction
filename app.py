@@ -2,6 +2,23 @@ import gradio as gr
 import joblib
 import numpy as np
 import pandas as pd
+import os
+import urllib.request
+
+FILES = {
+    "model.pkl": "https://github.com/musfirahshakil/kickstarter-success-prediction/releases/download/v1.0/model.pkl",
+    "Kickstarter_Merged_cleaned.csv": "https://github.com/musfirahshakil/kickstarter-success-prediction/releases/download/v1.0/Kickstarter_Merged_cleaned.csv",
+}
+
+opener = urllib.request.build_opener()
+opener.addheaders = [("User-Agent", "Mozilla/5.0")]
+urllib.request.install_opener(opener)
+
+for filename, url in FILES.items():
+    if not os.path.exists(filename):
+        print(f"Downloading {filename}...")
+        urllib.request.urlretrieve(url, filename)
+
 
 a = joblib.load("model.pkl")
 
@@ -171,4 +188,10 @@ if (u.searchParams.get("__theme") !== "light") {
 }
 </script>"""
 
-demo.launch(theme=gr.themes.Base(primary_hue="emerald", neutral_hue="gray"), css=css, head=light)
+demo.launch(
+    theme=gr.themes.Base(primary_hue="emerald", neutral_hue="gray"),
+    css=css,
+    head=light,
+    server_name="0.0.0.0",
+    server_port=int(os.environ.get("PORT", 7860)),
+)
